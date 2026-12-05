@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "donutpayalert",
   "version": "${version}",
-  "name": "Media Auctions Full Version v2.1",
+  "name": "Media Auctions Full Version v2.2",
   "description": "Premium DonutSMP client features: payment alerts, auctions, livestream effects.",
   "environment": "client",
   "entrypoints": {

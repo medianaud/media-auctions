@@ -10,6 +10,11 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -54,8 +59,15 @@ public class MediaMenu extends Screen {
     private static final int BET = 100;
 
     // ---------- layout / state ----------
-    private static final String[] TABS = {"Dashboard", "Auctions", "Coinflip", "Wheels",
+    private static final String[] TABS = {"Dashboard", "Auctions", "Coinflip", "Wheels", "Block Gamble",
             "Leaderboard", "Live Integration", "Settings"};
+    private static final String[] TZ_LABELS = {"Local time", "UTC", "UK (London)", "Europe (Paris)",
+            "US East (New York)", "US West (Los Angeles)", "Japan (Tokyo)", "Australia (Sydney)"};
+    private static final String[] TZ_IDS = {null, "UTC", "Europe/London", "Europe/Paris",
+            "America/New_York", "America/Los_Angeles", "Asia/Tokyo", "Australia/Sydney"};
+    private static final String[] BG_NAMES = {"Dirt", "Iron Ore", "Iron Block", "Emerald Block", "Diamond Block",
+            "Wither Skull", "Spawner", "Mace", "Trident"};
+    private static ItemStack[] BG_ITEMS;
     private static final int SIDEBAR = 128;
     private static final String[] PRESETS = {"100M", "250M", "500M", "1B", "5B", "10B", "25B", "50B", "100B", "1T"};
 
@@ -73,7 +85,7 @@ public class MediaMenu extends Screen {
     // auctions
     private int step = 0;
     private ItemStack picked = ItemStack.EMPTY;
-    private EditBox search, minBox, minutesBox, secondsBox, userBox, nameBox;
+    private EditBox search, minBox, minutesBox, secondsBox, userBox, nameBox, maxBox, mwMinBox, mwSecBox, viewerBox;
     private String lastQuery = null, auctionMsg = "";
     private final List<Integer> filtered = new ArrayList<>();
     private int scroll = 0, gridX, gridY, gridCols = 1, gridRows = 1, hoverIdx = -1;
@@ -94,6 +106,16 @@ public class MediaMenu extends Screen {
 
     // leaderboard / live
     private boolean preview = false;
+    private int wheelMode = 0; // 0 = solo, 1 = multiplayer
+    private long mwStart = 0;
+    private double mwFinal = 0;
+    private int mwWinner = -1;
+    private boolean mwDone = true;
+    private String mwMsg = "";
+    private int bgHost, bgViewer, bgHostWins, bgViewerWins;
+    private long bgStart = 0;
+    private boolean bgDone = true;
+    private String bgMsg = "";
     private long lbStart = 0;
     private String liveMsg = "";
 
@@ -120,6 +142,10 @@ public class MediaMenu extends Screen {
         minutesBox = box("Minutes", mi, 4);
         secondsBox = box("Seconds", se, 4);
         userBox = box("Username", u, 40);
+        maxBox = box("Max players", maxBox == null ? "10" : maxBox.getValue(), 3);
+        mwMinBox = box("Minutes", mwMinBox == null ? "2" : mwMinBox.getValue(), 3);
+        mwSecBox = box("Seconds", mwSecBox == null ? "0" : mwSecBox.getValue(), 3);
+        viewerBox = box("Viewer name", viewerBox == null ? "Viewer" : viewerBox.getValue(), 20);
         nameBox = box("Display name", Opts.displayName, 20);
         nameBox.setResponder(v -> {
             Opts.displayName = v;
@@ -137,7 +163,7 @@ public class MediaMenu extends Screen {
 
     private void setTab(int t) {
         tab = t;
-        if (t == 4) lbStart = System.currentTimeMillis();
+        if (t == 5) lbStart = System.currentTimeMillis();
         setFocused(null);
     }
 
@@ -147,7 +173,7 @@ public class MediaMenu extends Screen {
     public void render(GuiGraphics g, int mx, int my, float pt) {
         super.render(g, mx, my, pt); // blurred Minecraft background
         hits.clear();
-        for (EditBox b : new EditBox[]{search, minBox, minutesBox, secondsBox, userBox, nameBox}) {
+        for (EditBox b : new EditBox[]{search, minBox, minutesBox, secondsBox, userBox, nameBox, maxBox, mwMinBox, mwSecBox, viewerBox}) {
             b.visible = false;
             b.active = false;
         }
@@ -193,8 +219,9 @@ public class MediaMenu extends Screen {
             case 1 -> auctions(g, mx, my, pt, open);
             case 2 -> coinflip(g, mx, my, open);
             case 3 -> wheel(g, mx, my, open);
-            case 4 -> leaderboard(g, mx, my, open, "Leaderboard");
-            case 5 -> live(g, mx, my, pt, open);
+            case 4 -> blockGamble(g, mx, my, open);
+            case 5 -> leaderboard(g, mx, my, open, "Leaderboard");
+            case 6 -> live(g, mx, my, pt, open);
             default -> settings(g, mx, my, open);
         }
     }
@@ -246,8 +273,8 @@ public class MediaMenu extends Screen {
     private void dashboard(GuiGraphics g, int mx, int my, float open) {
         heading(g, "Welcome to ", "Media Auctions", "Pick a section to open it.", open);
         String[] sub = {"", "Pick an item, set the bid and the time", "Spin the coin, 50/50",
-                "Pick X or V and spin", "Podium of the top donors", "Choose Twitch, TikTok or YouTube",
-                "Switches, effects, name, IP, colors"};
+                "Solo wheel and multiplayer wheel", "Nine blocks, host wins ties", "Podium of the top donors",
+                "Choose Twitch, TikTok or YouTube", "Switches, effects, name, IP, clock, colors"};
         int y = cy + 40;
         for (int i = 1; i < TABS.length; i++) {
             final int idx = i;
@@ -448,6 +475,12 @@ public class MediaMenu extends Screen {
     // ================= wheel =================
 
     private void wheel(GuiGraphics g, int mx, int my, float open) {
+        button(g, cr - 176, cy + 4, 84, 18, "Solo", wheelMode == 0, open, mx, my, () -> wheelMode = 0);
+        button(g, cr - 88, cy + 4, 88, 18, "Multiplayer", wheelMode == 1, open, mx, my, () -> wheelMode = 1);
+        if (wheelMode == 1) {
+            multiWheel(g, mx, my, open);
+            return;
+        }
         heading(g, "", "Wheels", "Pick X or V, then spin. V pays 2X, X pays 0X.", open);
         long now = System.currentTimeMillis();
         float t = wheelStart == 0 ? 1f : Math.min(1f, (now - wheelStart) / 3500f);
@@ -509,6 +542,223 @@ public class MediaMenu extends Screen {
         }
         g.drawCenteredString(font, "V 2X", x + (int) (-sn * r * 0.5), y + (int) (cs * r * 0.5) - 4, Gfx.fade(0xFFFFFFFF, open));
         g.drawCenteredString(font, "X 0X", x + (int) (sn * r * 0.5), y - (int) (cs * r * 0.5) - 4, Gfx.fade(0xFFFFFFFF, open));
+    }
+
+    // ================= multiplayer wheel =================
+
+    /** Viewers join by typing !join in the live chat while joining is open. */
+    public static final class Multi {
+        static final List<String> NAMES = new ArrayList<>();
+        static volatile boolean joining;
+        static volatile long joinEnd;
+        static volatile int max = 10;
+
+        private Multi() {
+        }
+
+        public static void onChat(String name, String message) {
+            if (!joining || message == null || !message.trim().equalsIgnoreCase("!join")) return;
+            synchronized (NAMES) {
+                if (NAMES.contains(name) || NAMES.size() >= max) return;
+                NAMES.add(name);
+                if (NAMES.size() >= max) joining = false;
+            }
+        }
+    }
+
+    private static int toInt(String s, int def) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    private static final int[] PALETTE = {0xE0524D, 0x4D9BE0, 0x56C26A, 0xE0B34D, 0xA866E0, 0x4DD0C8, 0xE066A8, 0x9AA3B2};
+
+    private void multiWheel(GuiGraphics g, int mx, int my, float open) {
+        long now = System.currentTimeMillis();
+        if (Multi.joining && now >= Multi.joinEnd) Multi.joining = false;
+        heading(g, "Multiplayer ", "Wheel", "Viewers type !join in your live chat while joining is open.", open);
+        g.drawString(font, "Max players", cx, cy + 46, Gfx.fade(Theme.text(), open));
+        place(g, maxBox, cx + 100, cy + 42, 40, mx, my, 0f);
+        g.drawString(font, "Join time", cx, cy + 70, Gfx.fade(Theme.text(), open));
+        place(g, mwMinBox, cx + 100, cy + 66, 36, mx, my, 0f);
+        g.drawString(font, "min", cx + 140, cy + 70, Gfx.fade(Theme.subText(), open));
+        place(g, mwSecBox, cx + 166, cy + 66, 36, mx, my, 0f);
+        g.drawString(font, "sec", cx + 206, cy + 70, Gfx.fade(Theme.subText(), open));
+        button(g, cx, cy + 92, 108, 20, Multi.joining ? "Joining..." : "Open joining", true, open, mx, my, () -> {
+            int max = Math.max(2, Math.min(100, toInt(maxBox.getValue(), 10)));
+            long secs = Math.max(5, toInt(mwMinBox.getValue(), 2) * 60L + toInt(mwSecBox.getValue(), 0));
+            synchronized (Multi.NAMES) {
+                Multi.NAMES.clear();
+            }
+            Multi.max = max;
+            Multi.joinEnd = System.currentTimeMillis() + secs * 1000;
+            Multi.joining = true;
+            mwStart = 0;
+            mwWinner = -1;
+            mwDone = true;
+            mwMsg = "";
+        });
+        button(g, cx + 112, cy + 92, 96, 20, "Test viewer", false, open, mx, my, () -> {
+            synchronized (Multi.NAMES) {
+                if (Multi.NAMES.size() < Math.max(2, toInt(maxBox.getValue(), 10))) {
+                    Multi.NAMES.add("TestViewer" + (Multi.NAMES.size() + 1));
+                }
+            }
+        });
+        button(g, cx + 212, cy + 92, 52, 20, "Clear", false, open, mx, my, () -> {
+            Multi.joining = false;
+            synchronized (Multi.NAMES) {
+                Multi.NAMES.clear();
+            }
+            mwStart = 0;
+            mwWinner = -1;
+            mwMsg = "";
+        });
+        List<String> names;
+        synchronized (Multi.NAMES) {
+            names = new ArrayList<>(Multi.NAMES);
+        }
+        String status = Multi.joining
+                ? String.format(Locale.ROOT, "Joining closes in %d:%02d   (%d/%d)", Math.max(0, (Multi.joinEnd - now) / 60000),
+                Math.max(0, ((Multi.joinEnd - now) / 1000) % 60), names.size(), Multi.max)
+                : "Joining is closed (" + names.size() + " players)";
+        g.drawString(font, status, cx, cy + 120, Gfx.fade(Theme.subText(), open));
+
+        float t = mwStart == 0 ? 1f : Math.min(1f, (now - mwStart) / 4000f);
+        if (mwStart != 0 && t >= 1f && !mwDone) {
+            mwDone = true;
+            mwMsg = "Winner: " + (mwWinner >= 0 && mwWinner < names.size() ? names.get(mwWinner) : "?");
+        }
+        double rot = mwStart == 0 ? 0 : mwFinal * Gfx.ease(t);
+        int wx = cx + 120, wy = cy + 196, r = 56;
+        drawSectors(g, wx, wy, r, rot, Math.max(1, names.size()), names.isEmpty(), open);
+        for (int i = 0; i < 10; i++) {
+            g.fill(wx - (9 - i), wy - r - 12 + i, wx + (9 - i), wy - r - 11 + i, Gfx.fade(0xFFFFFFFF, open));
+        }
+        boolean spinning = mwStart != 0 && !mwDone;
+        button(g, wx - 55, cy + 262, 110, 22, spinning ? "..." : "Spin", true, open, mx, my, () -> {
+            if (spinning || Multi.joining) {
+                if (Multi.joining) mwMsg = "Wait for joining to close.";
+                return;
+            }
+            if (names.size() < 2) {
+                mwMsg = "Need at least 2 players.";
+                return;
+            }
+            mwWinner = ThreadLocalRandom.current().nextInt(names.size());
+            double center = (mwWinner + 0.5) * Math.PI * 2 / names.size();
+            double offset = ((-Math.PI / 2 - center) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+            mwFinal = 5 * Math.PI * 2 + offset;
+            mwStart = System.currentTimeMillis();
+            mwDone = false;
+            mwMsg = "";
+        });
+        g.drawCenteredString(font, mwMsg, wx, cy + 292, Gfx.fade(0xFFFFD34D, open));
+        g.drawString(font, "Players (" + names.size() + ")", cx + 310, cy + 40, Gfx.fade(Theme.accent(), open));
+        for (int i = 0; i < Math.min(14, names.size()); i++) {
+            int y = cy + 54 + i * 13;
+            g.fill(cx + 310, y + 1, cx + 318, y + 9, Gfx.fade(0xFF000000 | PALETTE[i % PALETTE.length], open));
+            boolean win = mwDone && mwStart != 0 && i == mwWinner;
+            g.drawString(font, font.plainSubstrByWidth(names.get(i), 150), cx + 324, y,
+                    Gfx.fade(win ? 0xFFFFD34D : Theme.text(), open));
+        }
+    }
+
+    private void drawSectors(GuiGraphics g, int x, int y, int r, double rot, int n, boolean empty, float open) {
+        double two = Math.PI * 2;
+        for (int dy = -r; dy < r; dy += 3) {
+            for (int dx = -r; dx < r; dx += 3) {
+                if (dx * dx + dy * dy > r * r) continue;
+                int color = 0xFF3A3F4B;
+                if (!empty) {
+                    double a = Math.atan2(dy, dx) - rot;
+                    a = ((a % two) + two) % two;
+                    int idx = Math.min(n - 1, (int) (a / two * n));
+                    color = 0xFF000000 | PALETTE[idx % PALETTE.length];
+                }
+                g.fill(x + dx, y + dy, x + dx + 3, y + dy + 3, Gfx.fade(color, open));
+            }
+        }
+    }
+
+    // ================= block gamble =================
+
+    private ItemStack[] bgItems() {
+        if (BG_ITEMS == null) {
+            BG_ITEMS = new ItemStack[]{new ItemStack(Items.DIRT), new ItemStack(Items.IRON_ORE),
+                    new ItemStack(Items.IRON_BLOCK), new ItemStack(Items.EMERALD_BLOCK),
+                    new ItemStack(Items.DIAMOND_BLOCK), new ItemStack(Items.WITHER_SKELETON_SKULL),
+                    new ItemStack(Items.SPAWNER), new ItemStack(Items.MACE), new ItemStack(Items.TRIDENT)};
+        }
+        return BG_ITEMS;
+    }
+
+    private void bigItem(GuiGraphics g, ItemStack stack, int x, int y) {
+        g.pose().pushMatrix();
+        g.pose().translate((float) x, (float) y);
+        g.pose().scale(3f, 3f);
+        g.renderItem(stack, 0, 0);
+        g.pose().popMatrix();
+    }
+
+    private void blockGamble(GuiGraphics g, int mx, int my, float open) {
+        heading(g, "Block ", "Gamble", "Host and viewer each get a block from 1 to 9. Highest wins, a tie goes to the host.", open);
+        ItemStack[] it = bgItems();
+        for (int i = 0; i < 9; i++) {
+            int x = cx + i * 55;
+            Gfx.panel(g, x, cy + 38, 50, 38, 4, Gfx.fade(Theme.card(), open), Gfx.fade(Gfx.withAlpha(Theme.ACCENTS[Theme.accentIndex], 70), open));
+            g.renderItem(it[i], x + 17, cy + 41);
+            g.drawCenteredString(font, "" + (i + 1), x + 25, cy + 63, Gfx.fade(Theme.text(), open));
+        }
+        StringBuilder l1 = new StringBuilder(), l2 = new StringBuilder();
+        for (int i = 0; i < 9; i++) (i < 5 ? l1 : l2).append(i + 1).append(" ").append(BG_NAMES[i]).append("   ");
+        g.drawString(font, l1.toString(), cx, cy + 82, Gfx.fade(Theme.subText(), open));
+        g.drawString(font, l2.toString(), cx, cy + 94, Gfx.fade(Theme.subText(), open));
+
+        long now = System.currentTimeMillis();
+        float t = bgStart == 0 ? 1f : Math.min(1f, (now - bgStart) / 2600f);
+        if (bgStart != 0 && t >= 1f && !bgDone) {
+            bgDone = true;
+            if (bgHost >= bgViewer) {
+                bgHostWins++;
+                bgMsg = bgHost == bgViewer ? "Same block: the HOST wins!" : "HOST wins!";
+            } else {
+                bgViewerWins++;
+                bgMsg = "VIEWER wins!";
+            }
+        }
+        boolean hostShown = bgStart == 0 || t >= 0.6f, viewerShown = bgStart == 0 || t >= 0.9f;
+        int hostIdx = hostShown ? bgHost : (int) ((now / 90) % 9);
+        int viewerIdx = viewerShown ? bgViewer : (int) ((now / 90 + 4) % 9);
+        int hx = cx + 40, vx = cx + 300, py2 = cy + 120;
+        Gfx.panel(g, hx, py2, 130, 92, 6, Gfx.fade(Theme.card(), open), Gfx.fade(Theme.accent(), open));
+        Gfx.panel(g, vx, py2, 130, 92, 6, Gfx.fade(Theme.card(), open), Gfx.fade(Theme.accent(), open));
+        g.drawCenteredString(font, "HOST", hx + 65, py2 + 6, Gfx.fade(Theme.accent(), open));
+        g.drawCenteredString(font, "VIEWER", vx + 65, py2 + 6, Gfx.fade(Theme.accent(), open));
+        bigItem(g, it[hostIdx], hx + 41, py2 + 22);
+        bigItem(g, it[viewerIdx], vx + 41, py2 + 22);
+        if (hostShown) g.drawCenteredString(font, (hostIdx + 1) + " " + BG_NAMES[hostIdx], hx + 65, py2 + 76, Gfx.fade(Theme.text(), open));
+        if (viewerShown) g.drawCenteredString(font, (viewerIdx + 1) + " " + BG_NAMES[viewerIdx], vx + 65, py2 + 76, Gfx.fade(Theme.text(), open));
+        boolean rolling = bgStart != 0 && !bgDone;
+        button(g, cx + 182, py2 + 20, 110, 26, rolling ? "..." : "Roll", true, open, mx, my, () -> {
+            if (rolling) return;
+            bgHost = ThreadLocalRandom.current().nextInt(9);
+            bgViewer = ThreadLocalRandom.current().nextInt(9);
+            bgStart = System.currentTimeMillis();
+            bgDone = false;
+            bgMsg = "";
+        });
+        g.drawCenteredString(font, "vs", cx + 237, py2 + 60, Gfx.fade(Theme.subText(), open));
+        g.drawString(font, "Viewer name", cx + 300, py2 + 100, Gfx.fade(Theme.text(), open));
+        place(g, viewerBox, cx + 370, py2 + 96, 110, mx, my, 0f);
+        center(g, bgMsg.isEmpty() ? " " : (bgDone ? bgMsg : ""), py2 + 124, 0xFFFFD34D, open);
+        center(g, "Host wins: " + bgHostWins + "     Viewer wins: " + bgViewerWins + "     (free game, no points or prizes)",
+                py2 + 142, Theme.subText(), open);
+        center(g, "The host edge is shown on purpose: the host wins about 56% of rolls because ties go to the host.",
+                py2 + 156, Theme.subText(), open);
     }
 
     // ================= leaderboard / top donators =================
@@ -661,6 +911,14 @@ public class MediaMenu extends Screen {
         toggle(g, cx, y, 240, "Name on screen", Opts.nameOnScreen, open, mx, my, () -> Opts.nameOnScreen = !Opts.nameOnScreen);
         y += 24;
         toggle(g, cx, y, 240, "Server IP on screen", Opts.ipOnScreen, open, mx, my, () -> Opts.ipOnScreen = !Opts.ipOnScreen);
+        y += 24;
+        toggle(g, cx, y, 240, "Clock on screen", Opts.clockOnScreen, open, mx, my, () -> Opts.clockOnScreen = !Opts.clockOnScreen);
+        toggle(g, cx + 250, y, 240, "24-hour clock", Opts.clock24h, open, mx, my, () -> Opts.clock24h = !Opts.clock24h);
+        y += 24;
+        button(g, cx, y, 490, 20, "Time zone: " + TZ_LABELS[Opts.tzIndex] + "  (click to change)", false, open, mx, my, () -> {
+            Opts.tzIndex = (Opts.tzIndex + 1) % TZ_IDS.length;
+            Theme.save();
+        });
         g.drawString(font, "Streaming? Turn the IP off before you go live.", cx, y + 30, Gfx.fade(Theme.subText(), open));
     }
 
@@ -697,6 +955,8 @@ public class MediaMenu extends Screen {
         }
         g.drawString(font, "10M-99M: corner card only, no effect.  Doughnut freezes you for 5 seconds.",
                 cx, y + 14 + 3 * 24 + 4, Gfx.fade(Theme.subText(), open));
+        toggle(g, cx, y + 14 + 3 * 24 + 22, 490, "Reduced motion (no shake, no screen flashes)", Opts.reducedMotion, open, mx, my,
+                () -> Opts.reducedMotion = !Opts.reducedMotion);
     }
 
     private void slider(GuiGraphics g, String label, int y, float v, float open, int accent) {
@@ -730,7 +990,7 @@ public class MediaMenu extends Screen {
                     return true;
                 }
             }
-            if (tab == 6 && settingsPage == 0) {
+            if (tab == 7 && settingsPage == 0) {
                 int top = cy + 44;
                 if (my >= top + 30 && my < top + 52) dragging = 0;
                 else if (my >= top + 64 && my < top + 86) dragging = 1;
@@ -788,6 +1048,13 @@ public class MediaMenu extends Screen {
         if (Opts.nameOnScreen && !Opts.displayName.isEmpty()) {
             Gfx.panel(g, 6, y, font.width(Opts.displayName) + 14, 16, 5, 0xCC141420, rim);
             g.drawString(font, Opts.displayName, 13, y + 4, 0xFFFFFFFF);
+            y += 20;
+        }
+        if (Opts.clockOnScreen) {
+            ZoneId zone = TZ_IDS[Opts.tzIndex] == null ? ZoneId.systemDefault() : ZoneId.of(TZ_IDS[Opts.tzIndex]);
+            String time = ZonedDateTime.now(zone).format(DateTimeFormatter.ofPattern(Opts.clock24h ? "HH:mm" : "h:mm a", Locale.ENGLISH));
+            Gfx.panel(g, 6, y, font.width(time) + 14, 16, 5, 0xCC141420, rim);
+            g.drawString(font, time, 13, y + 4, 0xFFFFE9A8);
             y += 20;
         }
         if (Opts.ipOnScreen) {
@@ -866,6 +1133,8 @@ public class MediaMenu extends Screen {
         public static int craziness = 0;             // 0..3 = 1x, 10x, 100x, 1000x
         public static String displayName = "";       // your name, shown in the menu and/or on screen
         public static boolean nameInMenu = true, nameOnScreen = true, ipOnScreen = false;
+        public static boolean clockOnScreen = false, clock24h = true, reducedMotion = false;
+        public static int tzIndex = 0;
         // index = effect tier (0 is the corner card, which is always on)
         public static boolean[] tierOn = {true, true, true, true, true, true, true};
 
@@ -898,6 +1167,12 @@ public class MediaMenu extends Screen {
         /** Real payment. fullEffects false = only the corner card. */
         public static void trigger(String player, double v, boolean fullEffects) {
             queue(player, v, fullEffects, false);
+        }
+
+        /** Panic key: stops every donation effect right now. */
+        public static void stopAll() {
+            QUEUE.clear();
+            cur = null;
         }
 
         /** Test button: ignores the on/off switches. Changes no stats. */
@@ -972,7 +1247,7 @@ public class MediaMenu extends Screen {
                         fire(0, t >= 5f, 1);
                         fire(1, t >= 5f, 2);
                         if (t > 5f) {
-                            g.fill(0, 0, w, h, argb((int) (170 * Math.max(0, 1 - (t - 5f) / 0.4f)), 0xFFFFFF));
+                            if (!Opts.reducedMotion) g.fill(0, 0, w, h, argb((int) (170 * Math.max(0, 1 - (t - 5f) / 0.4f)), 0xFFFFFF));
                             rings(g, t - 5f, cx, cy, w, 3);
                             bigText(g, t - 5f, cx, cy + h / 5);
                         }
@@ -990,6 +1265,7 @@ public class MediaMenu extends Screen {
         }
 
         private static float shake(float t) {
+            if (Opts.reducedMotion) return 0;
             float[] at;
             float amp;
             switch (cur.tier) {
@@ -1041,7 +1317,7 @@ public class MediaMenu extends Screen {
             float p = Math.min(1, s / 1.4f);
             float out = 1 - (1 - p) * (1 - p) * (1 - p);
             int alpha = (int) (255 * (1 - p));
-            if (flash && s < 0.35f) g.fill(0, 0, g.guiWidth(), g.guiHeight(), argb((int) (170 * (1 - s / 0.35f)), 0xFFF2CC));
+            if (flash && !Opts.reducedMotion && s < 0.35f) g.fill(0, 0, g.guiWidth(), g.guiHeight(), argb((int) (170 * (1 - s / 0.35f)), 0xFFF2CC));
             if (alpha <= 0) return;
             circle(g, x, y - p * max * 0.15f, max * 0.45f * out, argb(alpha / 2, 0x333333));
             circle(g, x, y, max * 0.55f * out, argb(alpha / 2, 0xFF4500));
@@ -1385,7 +1661,7 @@ public class MediaMenu extends Screen {
                 float s = t - 4f;
                 fire(0, true, 1);
                 fire(1, true, 2);
-                if (s < 0.6f) g.fill(0, 0, w, h, argb((int) (230 * (1 - s / 0.6f)), 0xFFFFFF));
+                if (s < 0.6f && !Opts.reducedMotion) g.fill(0, 0, w, h, argb((int) (230 * (1 - s / 0.6f)), 0xFFFFFF));
                 float base = cy + h * 0.38f, grow = Math.min(1, s / 2f);
                 int a = (int) (255 * Math.min(1, Math.max(0, (14f - t) / 2f)));
                 float stemH = h * 0.5f * grow, stemW = h * 0.06f * (0.6f + 0.4f * grow);
@@ -1471,6 +1747,10 @@ public class MediaMenu extends Screen {
                 Opts.nameInMenu = Boolean.parseBoolean(p.getProperty("nameInMenu", "true"));
                 Opts.nameOnScreen = Boolean.parseBoolean(p.getProperty("nameOnScreen", "true"));
                 Opts.ipOnScreen = Boolean.parseBoolean(p.getProperty("ipOnScreen", "false"));
+                Opts.clockOnScreen = Boolean.parseBoolean(p.getProperty("clockOnScreen", "false"));
+                Opts.clock24h = Boolean.parseBoolean(p.getProperty("clock24h", "true"));
+                Opts.reducedMotion = Boolean.parseBoolean(p.getProperty("reducedMotion", "false"));
+                Opts.tzIndex = Math.max(0, Math.min(TZ_IDS.length - 1, Integer.parseInt(p.getProperty("tzIndex", "0"))));
                 for (int i = 1; i < Opts.tierOn.length; i++) {
                     Opts.tierOn[i] = Boolean.parseBoolean(p.getProperty("tier" + i, "true"));
                 }
@@ -1496,6 +1776,10 @@ public class MediaMenu extends Screen {
             p.setProperty("nameInMenu", "" + Opts.nameInMenu);
             p.setProperty("nameOnScreen", "" + Opts.nameOnScreen);
             p.setProperty("ipOnScreen", "" + Opts.ipOnScreen);
+            p.setProperty("clockOnScreen", "" + Opts.clockOnScreen);
+            p.setProperty("clock24h", "" + Opts.clock24h);
+            p.setProperty("reducedMotion", "" + Opts.reducedMotion);
+            p.setProperty("tzIndex", "" + Opts.tzIndex);
             for (int i = 1; i < Opts.tierOn.length; i++) p.setProperty("tier" + i, "" + Opts.tierOn[i]);
             p.setProperty("username", username);
             try (var out = Files.newOutputStream(file())) {

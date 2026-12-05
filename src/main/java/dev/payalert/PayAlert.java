@@ -62,7 +62,7 @@ public class PayAlert implements ClientModInitializer {
     private static final String[] CHAOS = {"1x", "10x", "100x", "1000x"};
     private float volume = 1f;
     private boolean jailOn = true;
-    private KeyMapping menuKey, dismissKey;
+    private KeyMapping menuKey, dismissKey, panicKey;
     private int giftCoins;
 
     // live
@@ -133,6 +133,8 @@ public class PayAlert implements ClientModInitializer {
                 InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, KeyMapping.Category.MISC));
         dismissKey = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.donutpayalert.dismiss",
                 InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_DELETE, KeyMapping.Category.MISC));
+        panicKey = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.donutpayalert.panic",
+                InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_END, KeyMapping.Category.MISC));
         ClientTickEvents.START_CLIENT_TICK.register(this::jailTick);
         liveCommands();
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
@@ -177,6 +179,14 @@ public class PayAlert implements ClientModInitializer {
             while (menuKey.consumeClick()) openMainMenu = true;
             MediaMenu.Notes.hint = dismissKey.getTranslatedKeyMessage().getString();
             while (dismissKey.consumeClick()) MediaMenu.Notes.pop();
+            while (panicKey.consumeClick()) {
+                // panic key: stop every effect and release the freeze immediately
+                MediaMenu.Effects.stopAll();
+                jailUntil = 0;
+                galaxyAt = 0;
+                roseAt = 0;
+                heartsAt = 0;
+            }
             if (openMainMenu && client.screen == null) {
                 openMainMenu = false;
                 client.setScreen(new MediaMenu());
@@ -1039,6 +1049,7 @@ public class PayAlert implements ClientModInitializer {
     }
 
     private void addChat(String name, String message) {
+        MediaMenu.Multi.onChat(name, message);
         if (MediaMenu.Opts.commentsOn) MediaMenu.Notes.add(true, clip(name, 16), clip(message, 60));
         chat.add(clip(name, 16) + ": " + clip(message, 60));
         while (chat.size() > 7) chat.poll();
