@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "donutpayalert",
+  "version": "${version}",
+  "name": "Media Auctions",
+  "description": "Premium DonutSMP client features: payment alerts, auctions, livestream effects.",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.payalert.PayAlert"]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
