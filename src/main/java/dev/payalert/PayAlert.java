@@ -62,7 +62,8 @@ public class PayAlert implements ClientModInitializer {
     private static final String[] CHAOS = {"1x", "10x", "100x", "1000x"};
     private float volume = 1f;
     private boolean jailOn = true;
-    private KeyMapping menuKey;
+    private KeyMapping menuKey, dismissKey;
+    private int giftCoins;
 
     // live
     private boolean liveOn;
@@ -107,6 +108,9 @@ public class PayAlert implements ClientModInitializer {
             soldAt = 0;
             auctionEnd = System.currentTimeMillis() + r.durationMs();
         };
+        MediaMenu.onEndAuction = () -> {
+            if (auctionItem != null && soldAt == 0) finishAuction();
+        };
         MediaMenu.onLinkToggle = () -> {
             if (socket != null) unlink();
             else link();
@@ -127,6 +131,8 @@ public class PayAlert implements ClientModInitializer {
         };
         menuKey = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.donutpayalert.menu",
                 InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, KeyMapping.Category.MISC));
+        dismissKey = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.donutpayalert.dismiss",
+                InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_DELETE, KeyMapping.Category.MISC));
         ClientTickEvents.START_CLIENT_TICK.register(this::jailTick);
         liveCommands();
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
@@ -169,6 +175,8 @@ public class PayAlert implements ClientModInitializer {
         // the menu opens one tick later, after the chat box has closed
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (menuKey.consumeClick()) openMainMenu = true;
+            MediaMenu.Notes.hint = dismissKey.getTranslatedKeyMessage().getString();
+            while (dismissKey.consumeClick()) MediaMenu.Notes.pop();
             if (openMainMenu && client.screen == null) {
                 openMainMenu = false;
                 client.setScreen(new MediaMenu());
@@ -208,6 +216,8 @@ public class PayAlert implements ClientModInitializer {
     private void render(GuiGraphics g, DeltaTracker delta) {
         auctionHud(g);
         MediaMenu.Effects.render(g);
+        MediaMenu.hud(g);
+        MediaMenu.Notes.render(g);
         wheelHud(g);
         liveHud(g);
     }
@@ -521,7 +531,6 @@ public class PayAlert implements ClientModInitializer {
     private void received(PayParser.Payment p, boolean test) {
         double v = value(p.amount());
         MediaMenu.Effects.trigger(p.player(), v, effectsOn);
-        if (!test) MediaMenu.fishingPay(p.player());
         if (liveOn) liveTotal += v; // test payments count here so you can try the counter
         if (!test) {
             totals.merge(p.player(), v, Double::sum);
@@ -1004,7 +1013,12 @@ public class PayAlert implements ClientModInitializer {
                 // streak gifts send many updates; only react when the streak ends
                 boolean streaking = number(data, "giftType", 0) == 1
                         && data.has("repeatEnd") && !data.get("repeatEnd").getAsBoolean();
-                if (!streaking) gift(name, string(data, "giftName"), number(data, "repeatCount", 1));
+                if (!streaking) {
+                    // coin value of the whole gift; above 10 coins freezes you for 5 seconds
+                    giftCoins = number(data, "diamondCount", 0) * Math.max(1, number(data, "repeatCount", 1));
+                    gift(name, string(data, "giftName"), number(data, "repeatCount", 1));
+                    giftCoins = 0;
+                }
             }
         } catch (RuntimeException e) {
             System.err.println("[donutpayalert] unreadable live event: " + e);
@@ -1025,6 +1039,7 @@ public class PayAlert implements ClientModInitializer {
     }
 
     private void addChat(String name, String message) {
+        if (MediaMenu.Opts.commentsOn) MediaMenu.Notes.add(true, clip(name, 16), clip(message, 60));
         chat.add(clip(name, 16) + ": " + clip(message, 60));
         while (chat.size() > 7) chat.poll();
         chatAt = System.currentTimeMillis();
@@ -1041,6 +1056,7 @@ public class PayAlert implements ClientModInitializer {
     }
 
     private void banner(String text) {
+        MediaMenu.Notes.add(false, "", text);
         banner = text;
         bannerAt = System.currentTimeMillis();
     }
@@ -1051,6 +1067,10 @@ public class PayAlert implements ClientModInitializer {
         long now = System.currentTimeMillis();
         if (MediaMenu.Opts.giftBannerOn) banner(who + " sent " + clip(gift, 24) + (count > 1 ? " x" + count : ""));
         if (!MediaMenu.Opts.giftEffectsOn) return;
+        if (giftCoins > 10 && jailOn) {
+            jailUntil = now + 5000;
+            jailBy = who;
+        }
         if (g.contains("galaxy")) {
             galaxyAt = now;
             galaxyBy = who;
@@ -1134,7 +1154,7 @@ public class PayAlert implements ClientModInitializer {
             }
         }
 
-        if (MediaMenu.Opts.commentsOn && !chat.isEmpty() && now - chatAt < 15000) {
+        if (false) { // replaced by the floating cards (MediaMenu.Notes)
             int y = h - 60 - chat.size() * 12;
             for (String line : chat) {
                 g.fill(w - 190, y - 2, w - 4, y + 10, 0x99000000);
@@ -1143,7 +1163,7 @@ public class PayAlert implements ClientModInitializer {
             }
         }
 
-        if (now - bannerAt < 4000) {
+        if (false) { // replaced by the floating cards (MediaMenu.Notes)
             int half = font.width(banner) / 2 + 10;
             rounded(g, cx - half, 34, half * 2, 18, 0xE05865F2);
             g.drawCenteredString(font, banner, cx, 39, 0xFFFFFFFF);

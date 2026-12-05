@@ -35,7 +35,7 @@ public class MediaMenu extends Screen {
 
     public static Consumer<AuctionRequest> onStartAuction;
     public static Supplier<Map<String, Double>> donors;
-    public static Runnable onLinkToggle, onLiveToggle;
+    public static Runnable onLinkToggle, onLiveToggle, onEndAuction;
     public static Supplier<String> liveStatus;
 
     /** Call once at startup so the saved on/off switches apply before the menu is ever opened. */
@@ -49,39 +49,13 @@ public class MediaMenu extends Screen {
         DONORS.merge(name, amount, Double::sum);
     }
 
-    // fishing state is static so a payment can stop the arrow at any time
-    private static final long FISH_PERIOD = 2600;
-    private static long fishFreezeUntil = 0;
-    private static double fishFrozen = 0;
-    private static String fishWho = "";
-    private static boolean fishWin, fishTest;
-
-    private static double fishAngle() {
-        long now = System.currentTimeMillis();
-        if (now < fishFreezeUntil) return fishFrozen;
-        return (now % FISH_PERIOD) / (double) FISH_PERIOD * Math.PI * 2;
-    }
-
-    public static void fishingPay(String who) {
-        fishingPay(who, false);
-    }
-
-    private static void fishingPay(String who, boolean test) {
-        fishFrozen = fishAngle();
-        double a = fishFrozen > Math.PI ? fishFrozen - Math.PI * 2 : fishFrozen;
-        fishWin = Math.abs(a) < 0.35;
-        fishWho = who;
-        fishTest = test;
-        fishFreezeUntil = System.currentTimeMillis() + 3500;
-    }
-
     // free, non-redeemable entertainment points (memory only)
     private static int points = 1000;
     private static final int BET = 100;
 
     // ---------- layout / state ----------
-    private static final String[] TABS = {"Dashboard", "Auctions", "Coinflip", "Wheels", "Fishing",
-            "Leaderboard", "Top Donators", "Live Integration", "Settings"};
+    private static final String[] TABS = {"Dashboard", "Auctions", "Coinflip", "Wheels",
+            "Leaderboard", "Live Integration", "Settings"};
     private static final int SIDEBAR = 128;
     private static final String[] PRESETS = {"100M", "250M", "500M", "1B", "5B", "10B", "25B", "50B", "100B", "1T"};
 
@@ -99,7 +73,7 @@ public class MediaMenu extends Screen {
     // auctions
     private int step = 0;
     private ItemStack picked = ItemStack.EMPTY;
-    private EditBox search, minBox, minutesBox, secondsBox, userBox;
+    private EditBox search, minBox, minutesBox, secondsBox, userBox, nameBox;
     private String lastQuery = null, auctionMsg = "";
     private final List<Integer> filtered = new ArrayList<>();
     private int scroll = 0, gridX, gridY, gridCols = 1, gridRows = 1, hoverIdx = -1;
@@ -120,6 +94,7 @@ public class MediaMenu extends Screen {
 
     // leaderboard / live
     private boolean preview = false;
+    private long lbStart = 0;
     private String liveMsg = "";
 
     public MediaMenu() {
@@ -145,6 +120,11 @@ public class MediaMenu extends Screen {
         minutesBox = box("Minutes", mi, 4);
         secondsBox = box("Seconds", se, 4);
         userBox = box("Username", u, 40);
+        nameBox = box("Display name", Opts.displayName, 20);
+        nameBox.setResponder(v -> {
+            Opts.displayName = v;
+            Theme.save();
+        });
     }
 
     private EditBox box(String name, String value, int max) {
@@ -157,6 +137,7 @@ public class MediaMenu extends Screen {
 
     private void setTab(int t) {
         tab = t;
+        if (t == 4) lbStart = System.currentTimeMillis();
         setFocused(null);
     }
 
@@ -166,7 +147,7 @@ public class MediaMenu extends Screen {
     public void render(GuiGraphics g, int mx, int my, float pt) {
         super.render(g, mx, my, pt); // blurred Minecraft background
         hits.clear();
-        for (EditBox b : new EditBox[]{search, minBox, minutesBox, secondsBox, userBox}) {
+        for (EditBox b : new EditBox[]{search, minBox, minutesBox, secondsBox, userBox, nameBox}) {
             b.visible = false;
             b.active = false;
         }
@@ -187,6 +168,9 @@ public class MediaMenu extends Screen {
 
         g.drawString(font, "Media", px + 14, py + 12, Gfx.fade(Theme.text(), open));
         g.drawString(font, "Auctions", px + 14 + font.width("Media "), py + 12, Gfx.fade(accent, open));
+        if (Opts.nameInMenu && !Opts.displayName.isEmpty()) {
+            g.drawString(font, Opts.displayName, px + pw - 14 - font.width(Opts.displayName), py + 12, Gfx.fade(accent, open));
+        }
         if (underline == 0) underline = itemY(tab);
         underline += (itemY(tab) - underline) * speed;
         Gfx.rounded(g, px + 8, (int) underline, SIDEBAR - 12, 22, 5, Gfx.fade(Gfx.withAlpha(accent, 70), open));
@@ -209,10 +193,8 @@ public class MediaMenu extends Screen {
             case 1 -> auctions(g, mx, my, pt, open);
             case 2 -> coinflip(g, mx, my, open);
             case 3 -> wheel(g, mx, my, open);
-            case 4 -> fishing(g, mx, my, open);
-            case 5 -> leaderboard(g, mx, my, open, "Leaderboard");
-            case 6 -> leaderboard(g, mx, my, open, "Top Donators");
-            case 7 -> live(g, mx, my, pt, open);
+            case 4 -> leaderboard(g, mx, my, open, "Leaderboard");
+            case 5 -> live(g, mx, my, pt, open);
             default -> settings(g, mx, my, open);
         }
     }
@@ -264,8 +246,8 @@ public class MediaMenu extends Screen {
     private void dashboard(GuiGraphics g, int mx, int my, float open) {
         heading(g, "Welcome to ", "Media Auctions", "Pick a section to open it.", open);
         String[] sub = {"", "Pick an item, set the bid and the time", "Spin the coin, 50/50",
-                "Pick X or V and spin", "Stop the arrow on the green point", "Podium of the top donors",
-                "Everyone who paid you", "Choose Twitch, TikTok or YouTube", "Switches, effects, colors"};
+                "Pick X or V and spin", "Podium of the top donors", "Choose Twitch, TikTok or YouTube",
+                "Switches, effects, name, IP, colors"};
         int y = cy + 40;
         for (int i = 1; i < TABS.length; i++) {
             final int idx = i;
@@ -303,7 +285,16 @@ public class MediaMenu extends Screen {
                 scroll = 0;
                 step = 1;
             });
-            center(g, "Then you can set the minimum bid and the duration.", cy + 145, Theme.subText(), open);
+            center(g, "Then you can set the minimum bid and the duration.", cy + 136, Theme.subText(), open);
+            button(g, (cx + cr) / 2 - 70, cy + 162, 140, 24, "End current auction", false, open, mx, my, () -> {
+                if (onEndAuction != null) {
+                    onEndAuction.run();
+                    auctionMsg = "Auction ended.";
+                } else {
+                    auctionMsg = "Not connected: add the onEndAuction hook in PayAlert.java.";
+                }
+            });
+            center(g, auctionMsg, cy + 194, 0xFFFFC857, open);
             return;
         }
         if (step == 1) {
@@ -520,39 +511,6 @@ public class MediaMenu extends Screen {
         g.drawCenteredString(font, "X 0X", x + (int) (sn * r * 0.5), y - (int) (cs * r * 0.5) - 4, Gfx.fade(0xFFFFFFFF, open));
     }
 
-    // ================= fishing =================
-
-    private void fishing(GuiGraphics g, int mx, int my, float open) {
-        heading(g, "", "Fishing", "The arrow spins. When someone pays you, it stops.", open);
-        int ccx = (cx + cr) / 2, cyy = cy + 122, r = 62;
-        for (int i = 0; i < 72; i++) {
-            double a = i * Math.PI * 2 / 72;
-            double n = a > Math.PI ? a - Math.PI * 2 : a;
-            boolean target = Math.abs(n) < 0.35;
-            int px2 = ccx + (int) (Math.sin(a) * r), py2 = cyy - (int) (Math.cos(a) * r);
-            int s = target ? 5 : 3;
-            g.fill(px2 - s / 2, py2 - s / 2, px2 + s - s / 2, py2 + s - s / 2,
-                    Gfx.fade(target ? 0xFF2FD65F : Gfx.withAlpha(0xFFFFFF, 140), open));
-        }
-        double a = fishAngle();
-        for (int i = 1; i <= 15; i++) {
-            int ax = ccx + (int) (Math.sin(a) * (r - 6) * i / 15.0), ay = cyy - (int) (Math.cos(a) * (r - 6) * i / 15.0);
-            g.fill(ax - 1, ay - 1, ax + 1, ay + 1, Gfx.fade(Theme.accent(), open));
-        }
-        int tx = ccx + (int) (Math.sin(a) * (r - 6)), ty = cyy - (int) (Math.cos(a) * (r - 6));
-        g.fill(tx - 3, ty - 3, tx + 3, ty + 3, Gfx.fade(0xFFFFFFFF, open));
-        g.fill(ccx - 3, cyy - 3, ccx + 3, cyy + 3, Gfx.fade(0xFFFFFFFF, open));
-        center(g, "Green point = the winning spot", cy + 194, Theme.subText(), open);
-        if (System.currentTimeMillis() < fishFreezeUntil) {
-            String who = (fishTest ? "[TEST] " : "") + fishWho;
-            center(g, fishWin ? who + " stopped on the green point and wins 2X!" : who + " missed the green point.",
-                    cy + 212, fishWin ? 0xFF2FD65F : 0xFFFF6B6B, open);
-        }
-        button(g, ccx - 80, cy + 236, 160, 22, "Simulate a payment (test)", false, open, mx, my,
-                () -> fishingPay("TestPlayer", true));
-        center(g, "Real payments stop the arrow once PayAlert calls MediaMenu.fishingPay().", cb - 8, Theme.subText(), open);
-    }
-
     // ================= leaderboard / top donators =================
 
     private static String money(double v) {
@@ -593,15 +551,16 @@ public class MediaMenu extends Screen {
         }
         int ccx = (cx + cr) / 2, base = cy + 232;
         int[] heights = {92, 64, 40};
+        float k = Gfx.ease((System.currentTimeMillis() - lbStart) / 900f);
         int[] xs = {ccx - 36, ccx - 36 - 76, ccx - 36 + 76}; // gold middle, silver left, bronze right
         int[] colors = {0xFFE8B923, 0xFFC0C6CF, 0xFFCD7F32};
         for (int i = 0; i < 3 && i < rows.size(); i++) {
             var e = rows.get(i);
-            int top = base - heights[i];
+            int top = base - (int) (heights[i] * k);
             g.fill(xs[i], top, xs[i] + 72, base, Gfx.fade(colors[i], open));
             g.fill(xs[i], top, xs[i] + 72, top + 3, Gfx.fade(0xFFFFFFFF, open));
             g.drawCenteredString(font, "" + (i + 1), xs[i] + 36, top + 10, Gfx.fade(0xFF3A2A00, open));
-            g.drawCenteredString(font, money(e.getValue()), xs[i] + 36, top - 26, Gfx.fade(colors[i], open));
+            g.drawCenteredString(font, money(e.getValue() * k), xs[i] + 36, top - 26, Gfx.fade(colors[i], open));
             g.drawCenteredString(font, font.plainSubstrByWidth(e.getKey(), 80), xs[i] + 36, top - 14, Gfx.fade(Theme.text(), open));
         }
         for (int i = 3; i < 5 && i < rows.size(); i++) {
@@ -649,10 +608,15 @@ public class MediaMenu extends Screen {
 
     private void settings(GuiGraphics g, int mx, int my, float open) {
         heading(g, "", "Settings", "Changes apply instantly and are saved automatically.", open);
-        button(g, cr - 132, cy + 4, 64, 18, "Look", settingsPage == 0, open, mx, my, () -> settingsPage = 0);
-        button(g, cr - 64, cy + 4, 64, 18, "Effects", settingsPage == 1, open, mx, my, () -> settingsPage = 1);
+        button(g, cr - 206, cy + 4, 60, 18, "Look", settingsPage == 0, open, mx, my, () -> settingsPage = 0);
+        button(g, cr - 142, cy + 4, 64, 18, "Effects", settingsPage == 1, open, mx, my, () -> settingsPage = 1);
+        button(g, cr - 74, cy + 4, 74, 18, "Display", settingsPage == 2, open, mx, my, () -> settingsPage = 2);
         if (settingsPage == 1) {
             effectSettings(g, mx, my, open);
+            return;
+        }
+        if (settingsPage == 2) {
+            displaySettings(g, mx, my, open);
             return;
         }
         int top = cy + 44;
@@ -685,6 +649,19 @@ public class MediaMenu extends Screen {
             r.run();
             Theme.save();
         });
+    }
+
+    private void displaySettings(GuiGraphics g, int mx, int my, float open) {
+        int y = cy + 40;
+        g.drawString(font, "Your name", cx, y + 5, Gfx.fade(Theme.text(), open));
+        place(g, nameBox, cx + 90, y, 200, mx, my, 0f);
+        y += 30;
+        toggle(g, cx, y, 240, "Name in the menu", Opts.nameInMenu, open, mx, my, () -> Opts.nameInMenu = !Opts.nameInMenu);
+        y += 24;
+        toggle(g, cx, y, 240, "Name on screen", Opts.nameOnScreen, open, mx, my, () -> Opts.nameOnScreen = !Opts.nameOnScreen);
+        y += 24;
+        toggle(g, cx, y, 240, "Server IP on screen", Opts.ipOnScreen, open, mx, my, () -> Opts.ipOnScreen = !Opts.ipOnScreen);
+        g.drawString(font, "Streaming? Turn the IP off before you go live.", cx, y + 30, Gfx.fade(Theme.subText(), open));
     }
 
     private void effectSettings(GuiGraphics g, int mx, int my, float open) {
@@ -753,7 +730,7 @@ public class MediaMenu extends Screen {
                     return true;
                 }
             }
-            if (tab == 8 && settingsPage == 0) {
+            if (tab == 6 && settingsPage == 0) {
                 int top = cy + 44;
                 if (my >= top + 30 && my < top + 52) dragging = 0;
                 else if (my >= top + 64 && my < top + 86) dragging = 1;
@@ -801,6 +778,84 @@ public class MediaMenu extends Screen {
         else if (dragging == 1) Theme.anim = 0.5f + v * 1.5f;
     }
 
+    // ================= HUD: name tag and server IP =================
+
+    public static void hud(GuiGraphics g) {
+        Minecraft mc = Minecraft.getInstance();
+        var font = mc.font;
+        int y = 6;
+        int rim = Gfx.withAlpha(Theme.ACCENTS[Theme.accentIndex], 200);
+        if (Opts.nameOnScreen && !Opts.displayName.isEmpty()) {
+            Gfx.panel(g, 6, y, font.width(Opts.displayName) + 14, 16, 5, 0xCC141420, rim);
+            g.drawString(font, Opts.displayName, 13, y + 4, 0xFFFFFFFF);
+            y += 20;
+        }
+        if (Opts.ipOnScreen) {
+            var sd = mc.getCurrentServer();
+            String ip = sd != null ? sd.ip : "Singleplayer";
+            Gfx.panel(g, 6, y, font.width(ip) + 14, 16, 5, 0xCC141420, rim);
+            g.drawString(font, ip, 13, y + 4, 0xFFB8E8FF);
+        }
+    }
+
+    // ================= Notes: floating chat and gift cards =================
+
+    public static final class Notes {
+        public static String hint = "Del";
+        private static final List<Note> LIST = new ArrayList<>();
+
+        private static final class Note {
+            boolean chat;
+            String name, text;
+            long born;
+        }
+
+        public static void add(boolean chat, String name, String text) {
+            Note n = new Note();
+            n.chat = chat;
+            n.name = name;
+            n.text = text;
+            n.born = System.currentTimeMillis();
+            synchronized (LIST) {
+                LIST.add(n);
+                while (LIST.size() > 6) LIST.remove(0);
+            }
+        }
+
+        /** Pops the newest card (bound to a key, default Delete). */
+        public static void pop() {
+            synchronized (LIST) {
+                if (!LIST.isEmpty()) LIST.remove(LIST.size() - 1);
+            }
+        }
+
+        public static void render(GuiGraphics g) {
+            long now = System.currentTimeMillis();
+            var font = Minecraft.getInstance().font;
+            int w = g.guiWidth(), y = 60;
+            synchronized (LIST) {
+                LIST.removeIf(n -> now - n.born > 10000);
+                for (int i = 0; i < LIST.size(); i++) {
+                    Note n = LIST.get(i);
+                    float age = (now - n.born) / 1000f;
+                    float in = Gfx.ease(age / 0.35f);
+                    float a = Math.min(1f, Math.max(0f, (10f - age) / 0.5f));
+                    int cw = 190, ch = 26;
+                    int x = (int) (w - (cw + 8) * in);
+                    int yy = y + (int) (Math.sin(age * 2.2 + i) * 2);
+                    int color = n.chat ? 0xFFB58CFF : 0xFFFFD34D;
+                    Gfx.panel(g, x, yy, cw, ch, 5, Gfx.fade(0xE0141420, a), Gfx.fade(color, a));
+                    g.drawString(font, font.plainSubstrByWidth(n.chat ? n.name : "Gift", 174), x + 8, yy + 4, Gfx.fade(color, a));
+                    g.drawString(font, font.plainSubstrByWidth(n.text, 174), x + 8, yy + 14, Gfx.fade(0xFFFFFFFF, a));
+                    y += ch + 4;
+                }
+                if (!LIST.isEmpty()) {
+                    g.drawString(font, "Press [" + hint + "] to pop", w - 110, y, 0x99FFFFFF);
+                }
+            }
+        }
+    }
+
     // ================= Opts: switches the rest of the mod reads =================
 
     public static final class Opts {
@@ -809,6 +864,8 @@ public class MediaMenu extends Screen {
         public static boolean giftEffectsOn = true;  // galaxy, doughnut freeze, rose, hearts
         public static boolean payEffectsOn = true;   // donation effects by amount
         public static int craziness = 0;             // 0..3 = 1x, 10x, 100x, 1000x
+        public static String displayName = "";       // your name, shown in the menu and/or on screen
+        public static boolean nameInMenu = true, nameOnScreen = true, ipOnScreen = false;
         // index = effect tier (0 is the corner card, which is always on)
         public static boolean[] tierOn = {true, true, true, true, true, true, true};
 
@@ -888,7 +945,10 @@ public class MediaMenu extends Screen {
                 g.pose().pushMatrix();
                 g.pose().translate((float) Math.sin(t * 71) * sh, (float) Math.cos(t * 53) * sh);
                 switch (cur.tier) {
-                    case 1 -> bombs(g, t, w, h);
+                    case 1 -> {
+                        bombs(g, t, w, h);
+                        if (t > 3f) bigText(g, t - 3f, cx, cy);
+                    }
                     case 2 -> earth(g, t, w, h, cx, cy);
                     case 3 -> {
                         blackHole(g, t, 4f, cx, cy, w, h);
@@ -920,6 +980,11 @@ public class MediaMenu extends Screen {
                     default -> everything(g, t, w, h, cx, cy);
                 }
                 g.pose().popMatrix();
+            }
+            if (cur.tier >= 2) {
+                int bar = (int) (h * 0.09f * Gfx.ease(Math.min(t / 0.6f, Math.max(0, (end - t) / 0.6f))));
+                g.fill(0, 0, w, bar, 0xFF000000);
+                g.fill(0, h - bar, w, h, 0xFF000000);
             }
             card(g, t, w, end);
         }
@@ -1402,6 +1467,10 @@ public class MediaMenu extends Screen {
                 Opts.giftEffectsOn = Boolean.parseBoolean(p.getProperty("giftEffects", "true"));
                 Opts.payEffectsOn = Boolean.parseBoolean(p.getProperty("payEffects", "true"));
                 Opts.craziness = Math.max(0, Math.min(3, Integer.parseInt(p.getProperty("craziness", "0"))));
+                Opts.displayName = p.getProperty("displayName", "");
+                Opts.nameInMenu = Boolean.parseBoolean(p.getProperty("nameInMenu", "true"));
+                Opts.nameOnScreen = Boolean.parseBoolean(p.getProperty("nameOnScreen", "true"));
+                Opts.ipOnScreen = Boolean.parseBoolean(p.getProperty("ipOnScreen", "false"));
                 for (int i = 1; i < Opts.tierOn.length; i++) {
                     Opts.tierOn[i] = Boolean.parseBoolean(p.getProperty("tier" + i, "true"));
                 }
@@ -1423,6 +1492,10 @@ public class MediaMenu extends Screen {
             p.setProperty("giftEffects", "" + Opts.giftEffectsOn);
             p.setProperty("payEffects", "" + Opts.payEffectsOn);
             p.setProperty("craziness", "" + Opts.craziness);
+            p.setProperty("displayName", Opts.displayName);
+            p.setProperty("nameInMenu", "" + Opts.nameInMenu);
+            p.setProperty("nameOnScreen", "" + Opts.nameOnScreen);
+            p.setProperty("ipOnScreen", "" + Opts.ipOnScreen);
             for (int i = 1; i < Opts.tierOn.length; i++) p.setProperty("tier" + i, "" + Opts.tierOn[i]);
             p.setProperty("username", username);
             try (var out = Files.newOutputStream(file())) {
